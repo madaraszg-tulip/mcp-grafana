@@ -693,6 +693,25 @@ func TestUpdateDashboardWithPatches_StaleV1StoredVersion(t *testing.T) {
 	assert.Contains(t, writes[0], "/v2beta1/", "must write back at the v2 version")
 }
 
+// TestUpdateDashboardWithPatches_ErrorNamesCallerPosition verifies that an
+// error names the operation by the position the caller sent it at, although
+// removes on the same array run from the highest index down.
+func TestUpdateDashboardWithPatches_ErrorNamesCallerPosition(t *testing.T) {
+	var writes []string
+	ts := staleStoredVersionServer(t, map[string]interface{}{"layout": autoGridWithConditionalRendering}, &writes)
+	defer ts.Close()
+
+	_, err := updateDashboard(staleCtx(ts), UpdateDashboardParams{
+		UID: "stale",
+		Operations: []PatchOperation{
+			{Op: "remove", Path: "$.layout.spec.items[0]"},
+			{Op: "remove", Path: "$.layout.spec.items[9]"},
+		},
+	})
+	require.ErrorContains(t, err, "operation 1 (remove at $.layout.spec.items[9])")
+	assert.Empty(t, writes, "a failed patch must not be written")
+}
+
 // TestFetchDashboardViaK8s_StaleV1StoredVersionGridLayout verifies a v1
 // dashboard (whose v2 view is a plain up-converted GridLayout) stays v1.
 func TestFetchDashboardViaK8s_StaleV1StoredVersionGridLayout(t *testing.T) {

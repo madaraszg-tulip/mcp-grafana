@@ -612,12 +612,10 @@ func updateNotebook(ctx context.Context, args UpdateNotebookParams) (json.RawMes
 			}
 			operations[i] = PatchOperation(op)
 		}
-		// Sorting first rejects duplicate removes before any request is made.
-		sorted, err := sortArrayRemovesDescending(operations)
-		if err != nil {
+		// Reject duplicate array removes before any request is made.
+		if _, err := patchApplyOrder(operations); err != nil {
 			return nil, err
 		}
-		operations = sorted
 	}
 
 	// The API replaces the whole resource, so read the current one and send its

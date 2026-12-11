@@ -773,6 +773,25 @@ func TestUpdateNotebook_PatchFillsNullContainers(t *testing.T) {
 	assert.Equal(t, "markdown-1", cells[0].(map[string]any)["spec"].(map[string]any)["element"].(map[string]any)["name"])
 }
 
+// Removes on the same array run from the highest index down, but an error
+// still names the operation by the position the caller sent it at.
+func TestUpdateNotebook_PatchErrorNamesCallerPosition(t *testing.T) {
+	ts := notebooksTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method, "a failed patch must not reach the PUT")
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(notebooksTestResource("nb-1", "Title", nil, 2)))
+	})
+
+	_, err := updateNotebook(notebooksTestContext(ts), UpdateNotebookParams{
+		UID: "nb-1",
+		Operations: []NotebookPatchOperation{
+			{Op: "remove", Path: "$.layout.spec.cells[0]"},
+			{Op: "remove", Path: "$.layout.spec.cells[9]"},
+		},
+	})
+	require.ErrorContains(t, err, "operation 1 (remove at $.layout.spec.cells[9])")
+}
+
 func copyTestSpec(t *testing.T, spec map[string]any) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(spec)

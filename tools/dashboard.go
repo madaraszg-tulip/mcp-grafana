@@ -481,12 +481,10 @@ func updateDashboardContent(ctx context.Context, args UpdateDashboardParams) (*m
 
 // updateDashboardWithPatches applies patch operations to an existing dashboard
 func updateDashboardWithPatches(ctx context.Context, args UpdateDashboardParams) (*models.PostDashboardOKBody, error) {
-	// Sort array element remove operations from highest to lowest index to avoid index-shifting issues
-	sortedOps, err := sortArrayRemovesDescending(args.Operations)
-	if err != nil {
+	// Reject duplicate array removes before anything is fetched.
+	if _, err := patchApplyOrder(args.Operations); err != nil {
 		return nil, err
 	}
-	args.Operations = sortedOps
 
 	// Get the current dashboard in its native stored schema.
 	res, err := fetchDashboard(ctx, args.UID, true)
@@ -933,10 +931,16 @@ func createOrUpdateDashboardV2(ctx context.Context, args UpdateDashboardParams) 
 	return postDashboardOKBodyFromK8s(created, createdUID), nil
 }
 
-// applyPatchOperations applies replace, add and remove operations to obj in
-// order. Callers sort the operations with sortArrayRemovesDescending first.
+// applyPatchOperations applies replace, add and remove operations to obj, in
+// the order patchApplyOrder gives. An error names the operation by its
+// position in operations, which is the order the caller sent them in.
 func applyPatchOperations(obj map[string]interface{}, operations []PatchOperation) error {
-	for i, op := range operations {
+	order, err := patchApplyOrder(operations)
+	if err != nil {
+		return err
+	}
+	for _, i := range order {
+		op := operations[i]
 		switch op.Op {
 		case "replace", "add":
 			if err := applyJSONPath(obj, op.Path, op.Value, false); err != nil {
@@ -953,11 +957,13 @@ func applyPatchOperations(obj map[string]interface{}, operations []PatchOperatio
 	return nil
 }
 
-// sortArrayRemovesDescending reorders remove operations on the same array
-// from highest index to lowest. This prevents the index-shifting footgun
-// where removing a lower index first causes subsequent operations to target wrong elements.
-// It also rejects duplicate indices on the same array (likely an LLM mistake).
-func sortArrayRemovesDescending(operations []PatchOperation) ([]PatchOperation, error) {
+// patchApplyOrder returns the order to apply operations in, as positions in
+// operations. It keeps the given order, except that remove operations on the
+// same array run from the highest index to the lowest. This prevents the
+// index-shifting footgun where removing a lower index first causes subsequent
+// operations to target wrong elements. It also rejects duplicate indices on
+// the same array (likely an LLM mistake).
+func patchApplyOrder(operations []PatchOperation) ([]int, error) {
 	type arrayRemoveInfo struct {
 		arrayPath string
 		index     int
@@ -1026,9 +1032,11 @@ func sortArrayRemovesDescending(operations []PatchOperation) ([]PatchOperation, 
 		removesByArray[arrayPath] = removes
 	}
 
-	// Rebuild the operations slice with array removes reordered
-	result := make([]PatchOperation, len(operations))
-	copy(result, operations)
+	// Start from the given order, then reorder the array removes
+	order := make([]int, len(operations))
+	for i := range order {
+		order[i] = i
+	}
 
 	for _, removes := range removesByArray {
 		if len(removes) <= 1 {
@@ -1043,11 +1051,11 @@ func sortArrayRemovesDescending(operations []PatchOperation) ([]PatchOperation, 
 		sort.Ints(positions)
 		// Place the sorted (descending by index) removes into the original positions
 		for i, pos := range positions {
-			result[pos] = operations[removes[i].opIndex]
+			order[pos] = removes[i].opIndex
 		}
 	}
 
-	return result, nil
+	return order, nil
 }
 
 var GetDashboardByUID = mcpgrafana.MustTool(

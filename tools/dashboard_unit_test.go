@@ -346,14 +346,28 @@ func TestApplyJSONPath_NestedArrayRemoval(t *testing.T) {
 	})
 }
 
-// Unit tests for sortArrayRemovesDescending
+// opsInApplyOrder returns the operations in the order patchApplyOrder says
+// they run in.
+func opsInApplyOrder(ops []PatchOperation) ([]PatchOperation, error) {
+	order, err := patchApplyOrder(ops)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]PatchOperation, len(order))
+	for i, pos := range order {
+		result[i] = ops[pos]
+	}
+	return result, nil
+}
+
+// Unit tests for patchApplyOrder
 // Validates: safe ordering of multiple array element removes
-func TestSortArrayRemovesDescending(t *testing.T) {
+func TestPatchApplyOrder(t *testing.T) {
 	t.Run("single remove is unchanged", func(t *testing.T) {
 		ops := []PatchOperation{
 			{Op: "remove", Path: "$.panels[2]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.panels[2]", result[0].Path)
 	})
@@ -364,7 +378,7 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "remove", Path: "$.panels[2]"},
 			{Op: "remove", Path: "$.panels[0]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.panels[4]", result[0].Path)
 		assert.Equal(t, "$.panels[2]", result[1].Path)
@@ -376,7 +390,7 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "remove", Path: "$.panels[1]"},
 			{Op: "remove", Path: "$.panels[3]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.panels[3]", result[0].Path)
 		assert.Equal(t, "$.panels[1]", result[1].Path)
@@ -387,7 +401,7 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "remove", Path: "$.panels[1]"},
 			{Op: "remove", Path: "$.annotations[3]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.panels[1]", result[0].Path)
 		assert.Equal(t, "$.annotations[3]", result[1].Path)
@@ -398,7 +412,7 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "remove", Path: "$.panels[0].targets[1]"},
 			{Op: "remove", Path: "$.panels[0].targets[3]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.panels[0].targets[3]", result[0].Path)
 		assert.Equal(t, "$.panels[0].targets[1]", result[1].Path)
@@ -411,7 +425,7 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "add", Path: "$.panels/-", Value: map[string]interface{}{"id": 1}},
 			{Op: "remove", Path: "$.panels[2]"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		// Non-remove ops stay in place
 		assert.Equal(t, "replace", result[0].Op)
@@ -427,23 +441,47 @@ func TestSortArrayRemovesDescending(t *testing.T) {
 			{Op: "remove", Path: "$.description"},
 			{Op: "remove", Path: "$.tags"},
 		}
-		result, err := sortArrayRemovesDescending(ops)
+		result, err := opsInApplyOrder(ops)
 		require.NoError(t, err)
 		assert.Equal(t, "$.description", result[0].Path)
 		assert.Equal(t, "$.tags", result[1].Path)
 	})
 }
 
-func TestSortArrayRemovesDescending_SameIndexMultipleTimes(t *testing.T) {
+func TestPatchApplyOrder_SameIndexMultipleTimes(t *testing.T) {
 	// Same index multiple times is rejected - likely an LLM mistake
 	ops := []PatchOperation{
 		{Op: "remove", Path: "$.panels[11]"},
 		{Op: "remove", Path: "$.panels[11]"},
 		{Op: "remove", Path: "$.panels[11]"},
 	}
-	_, err := sortArrayRemovesDescending(ops)
+	_, err := opsInApplyOrder(ops)
 	require.Error(t, err, "Same index multiple times should be rejected")
 	assert.Contains(t, err.Error(), "duplicate remove")
+}
+
+// Removes on the same array run from the highest index down, whatever order
+// the caller sent them in.
+func TestApplyPatchOperations_RemovesHighestIndexFirst(t *testing.T) {
+	obj := map[string]interface{}{"panels": []interface{}{"a", "b", "c", "d"}}
+	err := applyPatchOperations(obj, []PatchOperation{
+		{Op: "remove", Path: "$.panels[0]"},
+		{Op: "remove", Path: "$.panels[2]"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []interface{}{"b", "d"}, obj["panels"])
+}
+
+// An error names the operation by the position the caller sent it at, not by
+// where the removes were reordered to.
+func TestApplyPatchOperations_ErrorNamesCallerPosition(t *testing.T) {
+	obj := map[string]interface{}{"panels": []interface{}{"a", "b", "c", "d", "e"}}
+	err := applyPatchOperations(obj, []PatchOperation{
+		{Op: "remove", Path: "$.panels[0]"},
+		{Op: "remove", Path: "$.panels[9]"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "operation 1 (remove at $.panels[9])")
 }
 
 func TestUpdateDashboard_ValidationErrors(t *testing.T) {
